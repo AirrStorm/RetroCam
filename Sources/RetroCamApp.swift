@@ -9,6 +9,8 @@ struct RetroCamApp: App {
 
 struct CameraScreen: View {
     @StateObject private var camera = Camera()
+    @ObservedObject private var roll = Roll.shared
+    @State private var showGallery = false
     private let yellow = Color(red: 1, green: 0.78, blue: 0.16)
 
     var body: some View {
@@ -17,6 +19,10 @@ struct CameraScreen: View {
             VStack(spacing: 20) {
                 HStack {
                     icon(camera.flash ? "bolt.fill" : "bolt.slash.fill", "Flash") { camera.flash.toggle() }
+                    Spacer()
+                    Text("RetroCam")
+                        .font(.system(size: 24, weight: .black, design: .rounded).italic())
+                        .foregroundColor(yellow)
                     Spacer()
                     icon("arrow.triangle.2.circlepath", "Flip camera") { camera.flip() }
                 }
@@ -48,6 +54,7 @@ struct CameraScreen: View {
             .padding(.horizontal, 16)
         }
         .onAppear { camera.start() }
+        .sheet(isPresented: $showGallery) { Gallery() }
     }
 
     private var viewfinder: some View {
@@ -75,19 +82,17 @@ struct CameraScreen: View {
     }
 
     private var lastShot: some View {
-        Button {
-            if let url = URL(string: "photos-redirect://") { UIApplication.shared.open(url) }
-        } label: {
+        Button { showGallery = true } label: {
             Color(white: 0.15)
                 .frame(width: 54, height: 54)
                 .overlay {
-                    if let last = camera.last {
+                    if let last = roll.cover {
                         Image(uiImage: last).resizable().scaledToFill()
                     }
                 }
                 .clipShape(RoundedRectangle(cornerRadius: 10))
         }
-        .accessibilityLabel("Open Photos")
+        .accessibilityLabel("View photos")
     }
 
     private func icon(_ name: String, _ label: String, action: @escaping () -> Void) -> some View {

@@ -22,7 +22,26 @@ enum Look: String, CaseIterable, Identifiable {
             .applyingFilter("CIGaussianBlur", parameters: ["inputRadius": box.width / 1400])
             .applyingFilter("CIBloom", parameters: ["inputRadius": box.width / 120, "inputIntensity": 0.35])
             .cropped(to: box)
-        return image.applyingFilter("CIVignette", parameters: ["inputIntensity": 0.9, "inputRadius": 1.6])
+        image = image.applyingFilter("CIVignette", parameters: ["inputIntensity": 0.9, "inputRadius": 1.6])
+            .cropped(to: box)
+        return grain(image)
+    }
+
+    private func grain(_ image: CIImage) -> CIImage {
+        guard let random = CIFilter(name: "CIRandomGenerator")?.outputImage else { return image }
+        let box = image.extent
+        let size = max(1, box.width / 1200)
+        let strength: CGFloat = 0.35
+        let channel = CIVector(x: strength, y: 0, z: 0, w: 0)
+        let noise = random
+            .transformed(by: CGAffineTransform(translationX: CGFloat.random(in: -500...0), y: CGFloat.random(in: -500...0)))
+            .transformed(by: CGAffineTransform(scaleX: size, y: size))
+            .applyingFilter("CIColorMatrix", parameters: [
+                "inputRVector": channel, "inputGVector": channel, "inputBVector": channel,
+                "inputAVector": CIVector(x: 0, y: 0, z: 0, w: 0),
+                "inputBiasVector": CIVector(x: 0.5 - strength / 2, y: 0.5 - strength / 2, z: 0.5 - strength / 2, w: 1)])
+            .cropped(to: box)
+        return noise.applyingFilter("CISoftLightBlendMode", parameters: ["inputBackgroundImage": image])
             .cropped(to: box)
     }
 
@@ -57,7 +76,6 @@ func lightLeak(on image: CIImage) -> CIImage {
 
 final class Camera: NSObject, ObservableObject, AVCaptureVideoDataOutputSampleBufferDelegate, AVCapturePhotoCaptureDelegate, @unchecked Sendable {
     @Published var frame: UIImage?
-    @Published var last: UIImage?
     @Published var look = Look.huji
     @Published var flash = true
     @Published var developing = false
@@ -138,31 +156,31 @@ final class Camera: NSObject, ObservableObject, AVCaptureVideoDataOutputSampleBu
     func photoOutput(_ output: AVCapturePhotoOutput, didFinishProcessingPhoto shot: AVCapturePhoto, error: Error?) {
         guard error == nil, let data = shot.fileDataRepresentation(),
               var image = CIImage(data: data, options: [.applyOrientationProperty: true]) else {
-            return finish(nil, "Couldn't take the photo")
+            return finish("Couldn't take the photo")
         }
         let scale = min(1, 2400 / max(image.extent.width, image.extent.height))
         image = image.transformed(by: CGAffineTransform(scaleX: scale, y: scale))
         image = shotLook.apply(image)
-        if shotLook != .bw && Int.random(in: 0..<3) == 0 { image = lightLeak(on: image) }
+        if shotLook != .bw && Bool.random() { image = lightLeak(on: image) }
         guard let cg = context.createCGImage(image, from: image.extent) else {
-            return finish(nil, "Couldn't develop the photo")
+            return finish("Couldn't develop the photo")
         }
         let result = stamp(UIImage(cgImage: cg))
+        DispatchQueue.main.async { Roll.shared.add(result) }
         PHPhotoLibrary.requestAuthorization(for: .addOnly) { status in
             guard status == .authorized || status == .limited else {
-                return self.finish(result, "Allow Photos access in Settings")
+                return self.finish("Allow Photos access in Settings")
             }
             PHPhotoLibrary.shared().performChanges({
                 PHAssetChangeRequest.creationRequestForAsset(from: result)
             }) { saved, _ in
-                self.finish(result, saved ? nil : "Couldn't save the photo")
+                self.finish(saved ? nil : "Couldn't save the photo")
             }
         }
     }
 
-    private func finish(_ image: UIImage?, _ text: String?) {
+    private func finish(_ text: String?) {
         DispatchQueue.main.async {
-            if let image { self.last = image }
             self.message = text
             self.developing = false
         }

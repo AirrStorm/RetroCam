@@ -2,51 +2,98 @@ import SwiftUI
 
 @main
 struct RetroCamApp: App {
-    var body: some Scene { WindowGroup { ContentView() } }
+    var body: some Scene {
+        WindowGroup { CameraScreen().preferredColorScheme(.dark) }
+    }
 }
 
-struct ContentView: View {
-    @StateObject private var cam = Camera()
-    private let ink = Color(white: 0.2)
+struct CameraScreen: View {
+    @StateObject private var camera = Camera()
+    private let yellow = Color(red: 1, green: 0.78, blue: 0.16)
 
     var body: some View {
         ZStack {
-            LinearGradient(colors: [Color(white: 0.88), Color(white: 0.62)], startPoint: .topLeading, endPoint: .bottomTrailing).ignoresSafeArea()
-            VStack(spacing: 16) {
-                Color.black.aspectRatio(3/4, contentMode: .fit)
-                    .overlay { if let f = cam.frame { Image(decorative: f, scale: 1).resizable().scaledToFill() } }
-                    .overlay(alignment: .topLeading) { osd("\(cam.film.rawValue)  3M") }
-                    .overlay(alignment: .topTrailing) { osd(cam.flash ? "⚡︎ ON" : "⚡︎ OFF") }
-                    .overlay(alignment: .bottomTrailing) { osd(Date().formatted(date: .numeric, time: .omitted)) }
-                    .clipShape(RoundedRectangle(cornerRadius: 6))
-                    .padding(10).background(.black, in: RoundedRectangle(cornerRadius: 12))
-                Text(cam.message).font(.system(.caption, design: .monospaced)).foregroundStyle(ink)
-                Picker("Film", selection: $cam.film) {
-                    ForEach(Film.allCases) { Text($0.rawValue).tag($0) }
-                }.pickerStyle(.segmented)
+            Color.black.ignoresSafeArea()
+            VStack(spacing: 20) {
                 HStack {
-                    ForEach([("W 0.5×", 1.0), ("1×", 2.0), ("T 3×", 6.0)], id: \.0) { item in
-                        Button(item.0) { cam.zoom(item.1) }
+                    icon(camera.flash ? "bolt.fill" : "bolt.slash.fill", "Flash") { camera.flash.toggle() }
+                    Spacer()
+                    icon("arrow.triangle.2.circlepath", "Flip camera") { camera.flip() }
+                }
+                viewfinder
+                HStack(spacing: 6) {
+                    ForEach(Look.allCases) { look in
+                        Button(look.rawValue) { camera.look = look }
+                            .font(.subheadline.weight(.semibold))
+                            .padding(.horizontal, 12)
+                            .padding(.vertical, 8)
+                            .foregroundColor(camera.look == look ? .black : .white)
+                            .background(Capsule().fill(camera.look == look ? yellow : Color.clear))
                     }
-                }.buttonStyle(.bordered).tint(ink)
+                }
                 HStack {
-                    Button { cam.flash.toggle() } label: { Image(systemName: cam.flash ? "bolt.fill" : "bolt.slash") }
+                    lastShot
                     Spacer()
-                    Button { cam.shoot() } label: {
-                        Circle().fill(LinearGradient(colors: [.white, .gray], startPoint: .top, endPoint: .bottom)).frame(width: 74, height: 74)
-                            .overlay(Circle().stroke(ink, lineWidth: 6))
+                    Button { camera.shoot() } label: {
+                        Circle().fill(yellow).frame(width: 74, height: 74)
+                            .overlay(Circle().stroke(Color.white, lineWidth: 4).padding(-7))
                     }
+                    .accessibilityLabel("Take photo")
+                    .disabled(camera.developing)
                     Spacer()
-                    Button { cam.flip() } label: { Image(systemName: "arrow.triangle.2.circlepath.camera") }
-                }.font(.title).foregroundStyle(ink).padding(.horizontal, 30)
-            }.padding()
+                    Color.clear.frame(width: 54, height: 54)
+                }
+                .padding(.horizontal, 20)
+            }
+            .padding(.horizontal, 16)
         }
-        .preferredColorScheme(.light)
-        .onAppear { cam.start() }
+        .onAppear { camera.start() }
     }
 
-    private func osd(_ text: String) -> some View {
-        Text(text).font(.system(.caption, design: .monospaced).bold())
-            .foregroundStyle(.white).shadow(color: .black, radius: 1).padding(8)
+    private var viewfinder: some View {
+        Color(white: 0.1)
+            .aspectRatio(3 / 4, contentMode: .fit)
+            .overlay {
+                if let frame = camera.frame {
+                    Image(uiImage: frame).resizable().scaledToFill()
+                }
+            }
+            .overlay {
+                if camera.developing {
+                    ZStack {
+                        Color.black.opacity(0.75)
+                        Text("Developing…").foregroundColor(yellow)
+                    }
+                }
+            }
+            .overlay(alignment: .bottom) {
+                if let message = camera.message {
+                    Text(message).font(.footnote).padding(8).background(.black.opacity(0.7))
+                }
+            }
+            .clipShape(RoundedRectangle(cornerRadius: 18))
+    }
+
+    private var lastShot: some View {
+        Button {
+            if let url = URL(string: "photos-redirect://") { UIApplication.shared.open(url) }
+        } label: {
+            Color(white: 0.15)
+                .frame(width: 54, height: 54)
+                .overlay {
+                    if let last = camera.last {
+                        Image(uiImage: last).resizable().scaledToFill()
+                    }
+                }
+                .clipShape(RoundedRectangle(cornerRadius: 10))
+        }
+        .accessibilityLabel("Open Photos")
+    }
+
+    private func icon(_ name: String, _ label: String, action: @escaping () -> Void) -> some View {
+        Button(action: action) {
+            Image(systemName: name).font(.title3).foregroundColor(.white).frame(width: 44, height: 44)
+        }
+        .accessibilityLabel(label)
     }
 }

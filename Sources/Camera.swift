@@ -3,52 +3,92 @@ import CoreImage
 import Photos
 import UIKit
 
-enum Film: String, CaseIterable, Identifiable {
-    case ccd = "CCD", cool = "Cool", warm = "Warm"
+enum Look: String, CaseIterable, Identifiable {
+    case huji = "Classic", kod = "Warm", bw = "B&W", cool = "Cool", faded = "Faded"
     var id: String { rawValue }
 
-    // 2000s compact digital camera: low resolution, punchy colour, glowing highlights, hard sharpening
     func apply(_ input: CIImage) -> CIImage {
-        let k = min(1, 1600 / input.extent.width)
-        var img = input.transformed(by: CGAffineTransform(scaleX: k, y: k))
-        let box = img.extent.integral
-        img = img.clampedToExtent()
-            .applyingFilter("CIExposureAdjust", parameters: ["inputEV": 0.25])
-            .applyingFilter("CIColorControls", parameters: ["inputSaturation": 1.3, "inputContrast": 1.12])
-            .applyingFilter("CIBloom", parameters: ["inputRadius": box.width / 150, "inputIntensity": 0.4])
-        if self != .ccd {
-            let target: CGFloat = self == .cool ? 8000 : 5200
-            img = img.applyingFilter("CITemperatureAndTint", parameters: [
-                "inputNeutral": CIVector(x: 6500, y: 0), "inputTargetNeutral": CIVector(x: target, y: 0)])
+        let box = input.extent
+        var image = input
+        switch self {
+        case .huji: image = tint(colour(image, saturation: 1.3, contrast: 1.12), 1.04, 1.0, 0.95)
+        case .kod: image = tint(colour(image, saturation: 1.1, contrast: 1.05), 1.12, 1.02, 0.86)
+        case .bw: image = colour(image.applyingFilter("CIPhotoEffectNoir"), saturation: 0, contrast: 1.08)
+        case .cool: image = tint(colour(image, saturation: 1.1, contrast: 1.1), 0.9, 1.0, 1.14)
+        case .faded: image = image.applyingFilter("CIPhotoEffectFade")
         }
-        return img.applyingFilter("CISharpenLuminance", parameters: ["inputSharpness": 0.9]).cropped(to: box)
+        // soft cheap-lens focus, glowing highlights, dark corners
+        image = image.clampedToExtent()
+            .applyingFilter("CIGaussianBlur", parameters: ["inputRadius": box.width / 1400])
+            .applyingFilter("CIBloom", parameters: ["inputRadius": box.width / 120, "inputIntensity": 0.35])
+            .cropped(to: box)
+        return image.applyingFilter("CIVignette", parameters: ["inputIntensity": 0.9, "inputRadius": 1.6])
+            .cropped(to: box)
+    }
+
+    private func colour(_ image: CIImage, saturation: Double, contrast: Double) -> CIImage {
+        image.applyingFilter("CIColorControls", parameters: ["inputSaturation": saturation, "inputContrast": contrast])
+    }
+
+    private func tint(_ image: CIImage, _ r: CGFloat, _ g: CGFloat, _ b: CGFloat) -> CIImage {
+        image.applyingFilter("CIColorMatrix", parameters: [
+            "inputRVector": CIVector(x: r, y: 0, z: 0, w: 0),
+            "inputGVector": CIVector(x: 0, y: g, z: 0, w: 0),
+            "inputBVector": CIVector(x: 0, y: 0, z: b, w: 0)])
     }
 }
 
-final class Camera: NSObject, ObservableObject, @unchecked Sendable,
-                    AVCaptureVideoDataOutputSampleBufferDelegate, AVCapturePhotoCaptureDelegate {
-    @Published var frame: CGImage?
-    @Published var message = "READY"
-    @Published var flash = false
-    @Published var film = Film.ccd { didSet { let f = film; queue.async { self.activeFilm = f } } }
+/// A random orange streak from one edge, like Huji's
+func lightLeak(on image: CIImage) -> CIImage {
+    let box = image.extent
+    let x = Bool.random() ? box.minX : box.maxX
+    let y = CGFloat.random(in: box.minY...box.maxY)
+    guard let gradient = CIFilter(name: "CIRadialGradient", parameters: [
+        "inputCenter": CIVector(x: x, y: y),
+        "inputRadius0": 0,
+        "inputRadius1": box.width * CGFloat.random(in: 0.5...0.9),
+        "inputColor0": CIColor(red: 1, green: CGFloat.random(in: 0.2...0.5), blue: 0.05, alpha: 0.85),
+        "inputColor1": CIColor(red: 0, green: 0, blue: 0, alpha: 0)
+    ])?.outputImage else { return image }
+    return gradient.cropped(to: box)
+        .applyingFilter("CIScreenBlendMode", parameters: ["inputBackgroundImage": image])
+        .cropped(to: box)
+}
+
+final class Camera: NSObject, ObservableObject, AVCaptureVideoDataOutputSampleBufferDelegate, AVCapturePhotoCaptureDelegate, @unchecked Sendable {
+    @Published var frame: UIImage?
+    @Published var last: UIImage?
+    @Published var look = Look.huji
+    @Published var flash = true
+    @Published var developing = false
+    @Published var message: String?
 
     private let session = AVCaptureSession()
     private let video = AVCaptureVideoDataOutput()
     private let photo = AVCapturePhotoOutput()
-    private let queue = DispatchQueue(label: "camera")
+    private let queue = DispatchQueue(label: "camera.session")
+    private let frames = DispatchQueue(label: "camera.frames")
     private let context = CIContext()
-    private var device: AVCaptureDevice?
-    private var activeFilm = Film.ccd
-    private var shotFilm = Film.ccd
-    private var front = false
+    private var position = AVCaptureDevice.Position.back
+    private var shotLook = Look.huji
 
     func start() {
-        AVCaptureDevice.requestAccess(for: .video) { ok in
-            guard ok else { return self.say("ALLOW CAMERA IN SETTINGS") }
+        AVCaptureDevice.requestAccess(for: .video) { granted in
+            guard granted else {
+                DispatchQueue.main.async { self.message = "Allow camera access in Settings" }
+                return
+            }
             self.queue.async {
                 self.configure()
-                self.session.startRunning()
+                if !self.session.isRunning { self.session.startRunning() }
             }
+        }
+    }
+
+    func flip() {
+        queue.async {
+            self.position = self.position == .back ? .front : .back
+            self.configure()
         }
     }
 
@@ -57,78 +97,95 @@ final class Camera: NSObject, ObservableObject, @unchecked Sendable,
         defer { session.commitConfiguration() }
         session.sessionPreset = .photo
         session.inputs.forEach { session.removeInput($0) }
-        let position: AVCaptureDevice.Position = front ? .front : .back
-        device = AVCaptureDevice.default(.builtInTripleCamera, for: .video, position: position)
-            ?? AVCaptureDevice.default(.builtInWideAngleCamera, for: .video, position: position)
-        guard let device, let input = try? AVCaptureDeviceInput(device: device),
-              session.canAddInput(input) else { return say("NO CAMERA") }
+        guard let device = AVCaptureDevice.default(.builtInWideAngleCamera, for: .video, position: position),
+              let input = try? AVCaptureDeviceInput(device: device), session.canAddInput(input) else { return }
         session.addInput(input)
-        if session.outputs.isEmpty {
-            video.alwaysDiscardsLateVideoFrames = true
-            video.setSampleBufferDelegate(self, queue: queue)
+        if !session.outputs.contains(video), session.canAddOutput(video) {
+            video.setSampleBufferDelegate(self, queue: frames)
             session.addOutput(video)
-            session.addOutput(photo)
         }
-        for c in [video.connection(with: .video), photo.connection(with: .video)].compactMap({ $0 }) {
-            c.videoRotationAngle = 90
-            c.automaticallyAdjustsVideoMirroring = false
-            c.isVideoMirrored = front
+        if !session.outputs.contains(photo), session.canAddOutput(photo) { session.addOutput(photo) }
+        for output in [video, photo] as [AVCaptureOutput] {
+            guard let link = output.connection(with: .video) else { continue }
+            if link.isVideoOrientationSupported { link.videoOrientation = .portrait }
+            if link.isVideoMirroringSupported {
+                link.automaticallyAdjustsVideoMirroring = false
+                link.isVideoMirrored = position == .front
+            }
         }
-        setZoom(front ? 1 : 2)   // triple camera: 2 = the normal 1x lens
     }
-
-    private func setZoom(_ z: CGFloat) {
-        guard let d = device, (try? d.lockForConfiguration()) != nil else { return }
-        d.videoZoomFactor = min(max(z, d.minAvailableVideoZoomFactor), d.maxAvailableVideoZoomFactor)
-        d.unlockForConfiguration()
-    }
-
-    func zoom(_ z: CGFloat) { queue.async { if !self.front { self.setZoom(z) } } }
-    func flip() { queue.async { self.front.toggle(); self.configure() } }
 
     func shoot() {
-        let wantsFlash = flash, chosen = film
+        guard !developing, frame != nil else { return }
+        developing = true
+        message = nil
+        shotLook = look
+        let wantsFlash = flash
         queue.async {
-            guard self.session.isRunning else { return }
-            self.shotFilm = chosen
             let settings = AVCapturePhotoSettings()
             if wantsFlash && self.photo.supportedFlashModes.contains(.on) { settings.flashMode = .on }
             self.photo.capturePhoto(with: settings, delegate: self)
         }
     }
 
-    private func say(_ text: String) { DispatchQueue.main.async { self.message = text } }
-
     func captureOutput(_ output: AVCaptureOutput, didOutput buffer: CMSampleBuffer, from connection: AVCaptureConnection) {
         guard let pixels = CMSampleBufferGetImageBuffer(buffer) else { return }
-        let img = activeFilm.apply(CIImage(cvPixelBuffer: pixels))
-        guard let cg = context.createCGImage(img, from: img.extent) else { return }
-        DispatchQueue.main.async { self.frame = cg }
+        let image = look.apply(CIImage(cvPixelBuffer: pixels))
+        guard let cg = context.createCGImage(image, from: image.extent) else { return }
+        DispatchQueue.main.async { self.frame = UIImage(cgImage: cg) }
     }
 
     func photoOutput(_ output: AVCapturePhotoOutput, didFinishProcessingPhoto shot: AVCapturePhoto, error: Error?) {
         guard error == nil, let data = shot.fileDataRepresentation(),
-              let source = CIImage(data: data, options: [.applyOrientationProperty: true]) else { return say("SHOT FAILED") }
-        let out = shotFilm.apply(source)
-        guard let cg = context.createCGImage(out, from: out.extent) else { return say("SHOT FAILED") }
-        var image = UIImage(cgImage: cg)
-        image = stamped(image)
-        PHPhotoLibrary.shared().performChanges({
-            PHAssetChangeRequest.creationRequestForAsset(from: image)
-        }) { ok, _ in self.say(ok ? "SAVED TO PHOTOS" : "COULD NOT SAVE") }
+              var image = CIImage(data: data, options: [.applyOrientationProperty: true]) else {
+            return finish(nil, "Couldn't take the photo")
+        }
+        let scale = min(1, 2400 / max(image.extent.width, image.extent.height))
+        image = image.transformed(by: CGAffineTransform(scaleX: scale, y: scale))
+        image = shotLook.apply(image)
+        if shotLook != .bw && Int.random(in: 0..<3) == 0 { image = lightLeak(on: image) }
+        guard let cg = context.createCGImage(image, from: image.extent) else {
+            return finish(nil, "Couldn't develop the photo")
+        }
+        let result = stamp(UIImage(cgImage: cg))
+        PHPhotoLibrary.requestAuthorization(for: .addOnly) { status in
+            guard status == .authorized || status == .limited else {
+                return self.finish(result, "Allow Photos access in Settings")
+            }
+            PHPhotoLibrary.shared().performChanges({
+                PHAssetChangeRequest.creationRequestForAsset(from: result)
+            }) { saved, _ in
+                self.finish(result, saved ? nil : "Couldn't save the photo")
+            }
+        }
     }
 
-    private func stamped(_ image: UIImage) -> UIImage {
+    private func finish(_ image: UIImage?, _ text: String?) {
+        DispatchQueue.main.async {
+            if let image { self.last = image }
+            self.message = text
+            self.developing = false
+        }
+    }
+
+    private func stamp(_ image: UIImage) -> UIImage {
         let format = UIGraphicsImageRendererFormat()
         format.scale = 1
-        return UIGraphicsImageRenderer(size: image.size, format: format).image { _ in
+        let dates = DateFormatter()
+        dates.locale = Locale(identifier: "en_US_POSIX")
+        dates.dateFormat = "’yy  M  d"
+        let size = image.size
+        return UIGraphicsImageRenderer(size: size, format: format).image { _ in
             image.draw(at: .zero)
-            let date = DateFormatter()
-            date.dateFormat = "''yy MM dd"
-            let w = image.size.width
-            date.string(from: Date()).draw(at: CGPoint(x: w * 0.66, y: image.size.height - w * 0.1), withAttributes: [
-                .font: UIFont.monospacedSystemFont(ofSize: w * 0.045, weight: .bold),
-                .foregroundColor: UIColor.orange])
+            let glow = NSShadow()
+            glow.shadowColor = UIColor.red
+            glow.shadowBlurRadius = size.width / 150
+            let text = NSAttributedString(string: dates.string(from: Date()), attributes: [
+                .font: UIFont.monospacedDigitSystemFont(ofSize: size.width / 24, weight: .bold),
+                .foregroundColor: UIColor(red: 1, green: 0.55, blue: 0.1, alpha: 1),
+                .shadow: glow])
+            let box = text.size()
+            text.draw(at: CGPoint(x: size.width * 0.93 - box.width, y: size.height * 0.94 - box.height))
         }
     }
 }

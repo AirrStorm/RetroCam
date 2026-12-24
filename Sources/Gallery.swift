@@ -1,3 +1,4 @@
+import AVKit
 import SwiftUI
 import UIKit
 
@@ -16,6 +17,14 @@ final class Roll: ObservableObject {
         reload()
     }
 
+    func add(video: URL) -> URL {
+        let name = "shot-\(Int(Date().timeIntervalSince1970 * 1000)).mov"
+        let kept = folder.appendingPathComponent(name)
+        try? FileManager.default.moveItem(at: video, to: kept)
+        reload()
+        return kept
+    }
+
     func delete(_ url: URL) {
         try? FileManager.default.removeItem(at: url)
         reload()
@@ -23,12 +32,18 @@ final class Roll: ObservableObject {
 
     private func reload() {
         let files = (try? FileManager.default.contentsOfDirectory(at: folder, includingPropertiesForKeys: nil)) ?? []
-        shots = files.filter { $0.pathExtension == "jpg" }.sorted { $0.lastPathComponent > $1.lastPathComponent }
+        shots = files.filter { ["jpg", "mov"].contains($0.pathExtension) }.sorted { $0.lastPathComponent > $1.lastPathComponent }
         cover = shots.first.flatMap { small($0) }
     }
 
     func small(_ url: URL) -> UIImage? {
-        UIImage(contentsOfFile: url.path)?.preparingThumbnail(of: CGSize(width: 300, height: 400))
+        if url.pathExtension == "mov" {
+            let maker = AVAssetImageGenerator(asset: AVURLAsset(url: url))
+            maker.appliesPreferredTrackTransform = true
+            maker.maximumSize = CGSize(width: 400, height: 400)
+            return (try? maker.copyCGImage(at: .zero, actualTime: nil)).map { UIImage(cgImage: $0) }
+        }
+        return UIImage(contentsOfFile: url.path)?.preparingThumbnail(of: CGSize(width: 300, height: 400))
     }
 }
 
@@ -54,7 +69,9 @@ struct Gallery: View {
                 TabView(selection: $open) {
                     ForEach(roll.shots, id: \.self) { url in
                         Group {
-                            if let image = UIImage(contentsOfFile: url.path) {
+                            if url.pathExtension == "mov" {
+                                Clip(url: url)
+                            } else if let image = UIImage(contentsOfFile: url.path) {
                                 Image(uiImage: image).resizable().scaledToFit()
                             }
                         }
@@ -76,7 +93,7 @@ struct Gallery: View {
                 }
             }
         }
-        .confirmationDialog("Delete this photo from RetroCam?", isPresented: $confirming, titleVisibility: .visible) {
+        .confirmationDialog("Delete this from RetroCam?", isPresented: $confirming, titleVisibility: .visible) {
             Button("Delete", role: .destructive) {
                 if let url = open {
                     open = nil
@@ -97,8 +114,22 @@ struct Thumb: View {
             .overlay {
                 if let image { Image(uiImage: image).resizable().scaledToFill() }
             }
+            .overlay {
+                if url.pathExtension == "mov" { Image(systemName: "play.fill").foregroundColor(.white) }
+            }
             .clipped()
             .contentShape(Rectangle())
             .onAppear { image = Roll.shared.small(url) }
+    }
+}
+
+struct Clip: View {
+    let url: URL
+    @State private var player: AVPlayer?
+
+    var body: some View {
+        VideoPlayer(player: player)
+            .onAppear { player = AVPlayer(url: url) }
+            .onDisappear { player?.pause() }
     }
 }

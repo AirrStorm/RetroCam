@@ -9,6 +9,7 @@ jobs:
       - run: xcodegen generate
       - run: xcodebuild -project RetroCam.xcodeproj -scheme RetroCam -configuration Release -sdk iphoneos -destination 'generic/platform=iOS' -derivedDataPath build CODE_SIGNING_ALLOWED=NO build
       - run: |
+          /usr/libexec/PlistBuddy -c "Add :NSMicrophoneUsageDescription string Record sound with videos" build/Build/Products/Release-iphoneos/RetroCam.app/Info.plist
           mkdir Payload
           cp -R build/Build/Products/Release-iphoneos/RetroCam.app Payload/
           zip -r RetroCam.ipa Payload

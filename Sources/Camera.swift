@@ -7,7 +7,7 @@ enum Look: String, CaseIterable, Identifiable {
     case huji = "Classic", kod = "Warm", bw = "B&W", cool = "Cool", faded = "Faded"
     var id: String { rawValue }
 
-    func apply(_ input: CIImage) -> CIImage {
+    func apply(_ input: CIImage, grain amount: CGFloat) -> CIImage {
         let box = input.extent
         var image = input
         switch self {
@@ -24,14 +24,14 @@ enum Look: String, CaseIterable, Identifiable {
             .cropped(to: box)
         image = image.applyingFilter("CIVignette", parameters: ["inputIntensity": 0.9, "inputRadius": 1.6])
             .cropped(to: box)
-        return grain(image)
+        return amount > 0 ? grain(image, amount) : image
     }
 
-    private func grain(_ image: CIImage) -> CIImage {
+    private func grain(_ image: CIImage, _ amount: CGFloat) -> CIImage {
         guard let random = CIFilter(name: "CIRandomGenerator")?.outputImage else { return image }
         let box = image.extent
         let size = max(1, box.width / 1200)
-        let strength: CGFloat = 0.35
+        let strength = amount * 0.16   // slider at full is under half the old strength
         let channel = CIVector(x: strength, y: 0, z: 0, w: 0)
         let noise = random
             .transformed(by: CGAffineTransform(translationX: CGFloat.random(in: -500...0), y: CGFloat.random(in: -500...0)))
@@ -57,16 +57,21 @@ enum Look: String, CaseIterable, Identifiable {
     }
 }
 
-/// A random orange streak from one edge, like Huji's
+/// A random orange glow from any edge, in varying sizes
 func lightLeak(on image: CIImage) -> CIImage {
     let box = image.extent
-    let x = Bool.random() ? box.minX : box.maxX
-    let y = CGFloat.random(in: box.minY...box.maxY)
+    var x = CGFloat.random(in: box.minX...box.maxX)
+    var y = CGFloat.random(in: box.minY...box.maxY)
+    if Bool.random() {
+        x = Bool.random() ? box.minX : box.maxX
+    } else {
+        y = Bool.random() ? box.minY : box.maxY
+    }
     guard let gradient = CIFilter(name: "CIRadialGradient", parameters: [
         "inputCenter": CIVector(x: x, y: y),
         "inputRadius0": 0,
-        "inputRadius1": box.width * CGFloat.random(in: 0.5...0.9),
-        "inputColor0": CIColor(red: 1, green: CGFloat.random(in: 0.2...0.5), blue: 0.05, alpha: 0.85),
+        "inputRadius1": box.width * CGFloat.random(in: 0.15...0.8),
+        "inputColor0": CIColor(red: 1, green: CGFloat.random(in: 0.2...0.5), blue: 0.05, alpha: CGFloat.random(in: 0.4...0.85)),
         "inputColor1": CIColor(red: 0, green: 0, blue: 0, alpha: 0)
     ])?.outputImage else { return image }
     return gradient.cropped(to: box)
@@ -78,6 +83,9 @@ final class Camera: NSObject, ObservableObject, AVCaptureVideoDataOutputSampleBu
     @Published var frame: UIImage?
     @Published var look = Look.huji
     @Published var flash = true
+    @Published var grain = UserDefaults.standard.object(forKey: "grain") as? Double ?? 0.25 {
+        didSet { UserDefaults.standard.set(grain, forKey: "grain") }
+    }
     @Published var developing = false
     @Published var message: String?
 
@@ -89,6 +97,7 @@ final class Camera: NSObject, ObservableObject, AVCaptureVideoDataOutputSampleBu
     private let context = CIContext()
     private var position = AVCaptureDevice.Position.back
     private var shotLook = Look.huji
+    private var shotGrain: CGFloat = 0
 
     func start() {
         AVCaptureDevice.requestAccess(for: .video) { granted in
@@ -138,6 +147,7 @@ final class Camera: NSObject, ObservableObject, AVCaptureVideoDataOutputSampleBu
         developing = true
         message = nil
         shotLook = look
+        shotGrain = CGFloat(grain)
         let wantsFlash = flash
         queue.async {
             let settings = AVCapturePhotoSettings()
@@ -148,7 +158,7 @@ final class Camera: NSObject, ObservableObject, AVCaptureVideoDataOutputSampleBu
 
     func captureOutput(_ output: AVCaptureOutput, didOutput buffer: CMSampleBuffer, from connection: AVCaptureConnection) {
         guard let pixels = CMSampleBufferGetImageBuffer(buffer) else { return }
-        let image = look.apply(CIImage(cvPixelBuffer: pixels))
+        let image = look.apply(CIImage(cvPixelBuffer: pixels), grain: CGFloat(grain))
         guard let cg = context.createCGImage(image, from: image.extent) else { return }
         DispatchQueue.main.async { self.frame = UIImage(cgImage: cg) }
     }
@@ -160,8 +170,8 @@ final class Camera: NSObject, ObservableObject, AVCaptureVideoDataOutputSampleBu
         }
         let scale = min(1, 2400 / max(image.extent.width, image.extent.height))
         image = image.transformed(by: CGAffineTransform(scaleX: scale, y: scale))
-        image = shotLook.apply(image)
-        if shotLook != .bw && Bool.random() { image = lightLeak(on: image) }
+        image = shotLook.apply(image, grain: shotGrain)
+        if shotLook != .bw && Int.random(in: 0..<5) == 0 { image = lightLeak(on: image) }
         guard let cg = context.createCGImage(image, from: image.extent) else {
             return finish("Couldn't develop the photo")
         }

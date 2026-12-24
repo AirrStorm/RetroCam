@@ -11,6 +11,7 @@ struct CameraScreen: View {
     @StateObject private var camera = Camera()
     @ObservedObject private var roll = Roll.shared
     @State private var showGallery = false
+    @State private var showGrain = false
     private let yellow = Color(red: 1, green: 0.78, blue: 0.16)
 
     var body: some View {
@@ -24,9 +25,22 @@ struct CameraScreen: View {
                         .font(.system(size: 24, weight: .black, design: .rounded).italic())
                         .foregroundColor(yellow)
                     Spacer()
+                    icon("slider.horizontal.3", "Grain setting") { showGrain.toggle() }
                     icon("arrow.triangle.2.circlepath", "Flip camera") { camera.flip() }
                 }
                 viewfinder
+                    .overlay(alignment: .top) {
+                        if showGrain {
+                            HStack {
+                                Text("Grain")
+                                Slider(value: $camera.grain, in: 0...1).tint(yellow)
+                            }
+                            .padding(12)
+                            .background(.black.opacity(0.6))
+                            .cornerRadius(12)
+                            .padding(10)
+                        }
+                    }
                 HStack(spacing: 6) {
                     ForEach(Look.allCases) { look in
                         Button(look.rawValue) { camera.look = look }

@@ -1,31 +1,27 @@
 import AVFoundation
-import CoreImage.CIFilterBuiltins
+import CoreImage
 import Photos
 import UIKit
 
 enum Film: String, CaseIterable, Identifiable {
-    case seventies = "70s", noir = "Noir", instant = "Instant", digicam = "Digicam"
+    case ccd = "CCD", cool = "Cool", warm = "Warm"
     var id: String { rawValue }
 
+    // 2000s compact digital camera: low resolution, punchy colour, glowing highlights, hard sharpening
     func apply(_ input: CIImage) -> CIImage {
-        let box = input.extent
-        var img = input
-        switch self {
-        case .seventies: img = img.applyingFilter("CIPhotoEffectTransfer").applyingFilter("CISepiaTone", parameters: ["inputIntensity": 0.25])
-        case .noir: img = img.applyingFilter("CIPhotoEffectNoir")
-        case .instant: img = img.applyingFilter("CIPhotoEffectInstant")
-        case .digicam: img = img.applyingFilter("CIColorControls", parameters: ["inputSaturation": 1.35, "inputContrast": 1.15])
+        let k = min(1, 1600 / input.extent.width)
+        var img = input.transformed(by: CGAffineTransform(scaleX: k, y: k))
+        let box = img.extent.integral
+        img = img.clampedToExtent()
+            .applyingFilter("CIExposureAdjust", parameters: ["inputEV": 0.25])
+            .applyingFilter("CIColorControls", parameters: ["inputSaturation": 1.3, "inputContrast": 1.12])
+            .applyingFilter("CIBloom", parameters: ["inputRadius": box.width / 150, "inputIntensity": 0.4])
+        if self != .ccd {
+            let target: CGFloat = self == .cool ? 8000 : 5200
+            img = img.applyingFilter("CITemperatureAndTint", parameters: [
+                "inputNeutral": CIVector(x: 6500, y: 0), "inputTargetNeutral": CIVector(x: target, y: 0)])
         }
-        // Grain, scaled so preview and saved photo look alike
-        let s = box.width / 1080 * 1.5
-        let grain = CIFilter.randomGenerator().outputImage!
-            .transformed(by: CGAffineTransform(scaleX: s, y: s))
-            .applyingFilter("CIColorMonochrome", parameters: ["inputColor": CIColor.gray, "inputIntensity": 1])
-            .applyingFilter("CIColorMatrix", parameters: ["inputAVector": CIVector(x: 0, y: 0, z: 0, w: 0),
-                                                          "inputBiasVector": CIVector(x: 0, y: 0, z: 0, w: 0.15)])
-        return grain.composited(over: img).cropped(to: box)
-            .applyingFilter("CIVignette", parameters: ["inputIntensity": 1.2, "inputRadius": 2])
-            .cropped(to: box)
+        return img.applyingFilter("CISharpenLuminance", parameters: ["inputSharpness": 0.9]).cropped(to: box)
     }
 }
 
@@ -34,7 +30,7 @@ final class Camera: NSObject, ObservableObject, @unchecked Sendable,
     @Published var frame: CGImage?
     @Published var message = "READY"
     @Published var flash = false
-    @Published var film = Film.seventies { didSet { let f = film; queue.async { self.activeFilm = f } } }
+    @Published var film = Film.ccd { didSet { let f = film; queue.async { self.activeFilm = f } } }
 
     private let session = AVCaptureSession()
     private let video = AVCaptureVideoDataOutput()
@@ -42,8 +38,8 @@ final class Camera: NSObject, ObservableObject, @unchecked Sendable,
     private let queue = DispatchQueue(label: "camera")
     private let context = CIContext()
     private var device: AVCaptureDevice?
-    private var activeFilm = Film.seventies
-    private var shotFilm = Film.seventies
+    private var activeFilm = Film.ccd
+    private var shotFilm = Film.ccd
     private var front = false
 
     func start() {
@@ -116,7 +112,7 @@ final class Camera: NSObject, ObservableObject, @unchecked Sendable,
         let out = shotFilm.apply(source)
         guard let cg = context.createCGImage(out, from: out.extent) else { return say("SHOT FAILED") }
         var image = UIImage(cgImage: cg)
-        if shotFilm == .digicam { image = stamped(image) }
+        image = stamped(image)
         PHPhotoLibrary.shared().performChanges({
             PHAssetChangeRequest.creationRequestForAsset(from: image)
         }) { ok, _ in self.say(ok ? "SAVED TO PHOTOS" : "COULD NOT SAVE") }

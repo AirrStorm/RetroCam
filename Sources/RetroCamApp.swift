@@ -135,6 +135,17 @@ struct CameraScreen: View {
                 Text("Brightness").frame(width: 80, alignment: .leading)
                 Slider(value: $camera.light, in: 0...1.2)
             }
+            Button {
+                camera.light = Camera.defaultLight
+                camera.grain = Camera.defaultGrain
+            } label: {
+                Label("Reset to default", systemImage: "arrow.counterclockwise")
+                    .font(.footnote.bold())
+                    .foregroundColor(.black)
+                    .frame(maxWidth: .infinity)
+                    .padding(.vertical, 8)
+                    .background(Capsule().fill(.white))
+            }
             Picker("Date", selection: $camera.date) {
                 Text("Today").tag("today")
                 Text("’98").tag("98")

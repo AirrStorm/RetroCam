@@ -11,18 +11,19 @@ enum Look: String, CaseIterable, Identifiable {
         let box = input.extent
         var image = input.applyingFilter("CIExposureAdjust", parameters: ["inputEV": light])
         switch self {
-        case .huji: image = tint(colour(image, 1.3, 1.12), 1.04, 1, 0.95)
-        case .kod: image = tint(colour(image, 1.1, 1.05), 1.12, 1.02, 0.86)
+        case .huji: image = tint(colour(image, 1.08, 1.04), 0.98, 1, 1.05)
+        case .kod: image = tint(colour(image, 1.02, 1.03), 1.05, 1.01, 0.95)
         case .bw: image = colour(image.applyingFilter("CIPhotoEffectNoir"), 0, 1.08)
         case .cool: image = tint(colour(image, 1.1, 1.1), 0.9, 1, 1.14)
         case .faded: image = image.applyingFilter("CIPhotoEffectFade")
         }
-        image = image.clampedToExtent()
-            .applyingFilter("CIGaussianBlur", parameters: ["inputRadius": box.width / 1600])
-            .applyingFilter("CIBloom", parameters: ["inputRadius": box.width / 120, "inputIntensity": 0.35])
+        image = image.applyingFilter("CIHighlightShadowAdjust", parameters: ["inputShadowAmount": 0.3])
             .cropped(to: box)
+            .applyingFilter("CIBloom", parameters: ["inputRadius": box.width / 200, "inputIntensity": 0.12])
+            .cropped(to: box)
+            .applyingFilter("CISharpenLuminance", parameters: ["inputSharpness": 0.6])
         if self != .bw { image = fringe(image) }
-        image = image.applyingFilter("CIVignette", parameters: ["inputIntensity": 0.6, "inputRadius": 1.6]).cropped(to: box)
+        image = image.applyingFilter("CIVignette", parameters: ["inputIntensity": 0.45, "inputRadius": 1.6]).cropped(to: box)
         return grain > 0 ? addGrain(image, grain) : image
     }
 
@@ -45,8 +46,8 @@ enum Look: String, CaseIterable, Identifiable {
                 .scaledBy(x: scale, y: scale).translatedBy(x: -box.midX, y: -box.midY)
             return tint(image.clampedToExtent().transformed(by: grow), r, g, b).cropped(to: box)
         }
-        return channel(1, 0, 0, 1.006)
-            .applyingFilter("CIMaximumCompositing", parameters: ["inputBackgroundImage": channel(0, 1, 0, 1.003)])
+        return channel(1, 0, 0, 1.0035)
+            .applyingFilter("CIMaximumCompositing", parameters: ["inputBackgroundImage": channel(0, 1, 0, 1.0018)])
             .applyingFilter("CIMaximumCompositing", parameters: ["inputBackgroundImage": channel(0, 0, 1, 1)])
     }
 
@@ -99,19 +100,43 @@ func dateStamp(_ size: CGSize, _ choice: String) -> CIImage? {
     guard choice != "off" else { return nil }
     let dates = DateFormatter()
     dates.locale = Locale(identifier: "en_US_POSIX")
-    dates.dateFormat = choice == "98" ? "MM dd ’98" : "MM dd ’yy"
+    dates.dateFormat = choice == "98" ? "MM dd ''98" : "MM dd ''yy"
+    let text = dates.string(from: Date())
+    let w = size.width / 52, h = w * 1.8, gap = w * 0.55
+    // which of the seven LCD bars each digit lights: top, top right, bottom right, bottom, bottom left, top left, middle
+    let digits: [Character: String] = ["0": "abcdef", "1": "bc", "2": "abged", "3": "abgcd", "4": "fgbc",
+                                       "5": "afgcd", "6": "afgedc", "7": "abc", "8": "abcdefg", "9": "abfgcd"]
     let format = UIGraphicsImageRendererFormat()
     format.scale = 1
     format.opaque = false
-    let drawn = UIGraphicsImageRenderer(size: size, format: format).image { _ in
-        let glow = NSShadow()
-        glow.shadowColor = UIColor.red
-        glow.shadowBlurRadius = size.width / 150
-        let text = NSAttributedString(string: dates.string(from: Date()), attributes: [
-            .font: UIFont.monospacedDigitSystemFont(ofSize: size.width / 24, weight: .bold),
-            .foregroundColor: UIColor(red: 1, green: 0.55, blue: 0.1, alpha: 1), .shadow: glow])
-        let box = text.size()
-        text.draw(at: CGPoint(x: size.width * 0.93 - box.width, y: size.height * 0.94 - box.height))
+    let drawn = UIGraphicsImageRenderer(size: size, format: format).image { renderer in
+        let pen = renderer.cgContext
+        pen.setStrokeColor(UIColor(red: 1, green: 0.5, blue: 0.12, alpha: 1).cgColor)
+        pen.setLineWidth(w * 0.17)
+        pen.setLineCap(.round)
+        pen.setShadow(offset: .zero, blur: w * 0.45, color: UIColor.red.cgColor)
+        var x = size.width * 0.91 - CGFloat(text.count) * (w + gap)
+        let y = size.height * 0.92 - h
+        func line(_ x1: CGFloat, _ y1: CGFloat, _ x2: CGFloat, _ y2: CGFloat) {
+            pen.move(to: CGPoint(x: x + x1 * w, y: y + y1 * h))
+            pen.addLine(to: CGPoint(x: x + x2 * w, y: y + y2 * h))
+        }
+        for character in text {
+            if character == "'" { line(0.75, 0, 0.6, 0.22) }
+            for bar in digits[character] ?? "" {
+                switch bar {
+                case "a": line(0.12, 0, 0.88, 0)
+                case "b": line(1, 0.07, 1, 0.43)
+                case "c": line(1, 0.57, 1, 0.93)
+                case "d": line(0.12, 1, 0.88, 1)
+                case "e": line(0, 0.57, 0, 0.93)
+                case "f": line(0, 0.07, 0, 0.43)
+                default: line(0.12, 0.5, 0.88, 0.5)
+                }
+            }
+            x += w + gap
+        }
+        pen.strokePath()
     }
     return CIImage(image: drawn)
 }
@@ -168,6 +193,8 @@ final class Recorder {
 }
 
 final class Camera: NSObject, ObservableObject, AVCaptureVideoDataOutputSampleBufferDelegate, AVCaptureAudioDataOutputSampleBufferDelegate, AVCapturePhotoCaptureDelegate, @unchecked Sendable {
+    static let defaultLight = 0.4
+    static let defaultGrain = 0.25
     @Published var frame: UIImage?
     @Published var look = Look.huji
     @Published var flash = true
@@ -177,11 +204,11 @@ final class Camera: NSObject, ObservableObject, AVCaptureVideoDataOutputSampleBu
     @Published var message: String?
     @Published var zoom: CGFloat = 1
     @Published var zooms: [CGFloat] = [1, 2, 4]
-    @Published var grain = UserDefaults.standard.object(forKey: "grain") as? Double ?? 0.25 {
+    @Published var grain = UserDefaults.standard.object(forKey: "grain") as? Double ?? Camera.defaultGrain {
         didSet { UserDefaults.standard.set(grain, forKey: "grain") }
     }
-    @Published var light = UserDefaults.standard.object(forKey: "light") as? Double ?? 0.35 {
-        didSet { UserDefaults.standard.set(light, forKey: "light") }
+    @Published var light = UserDefaults.standard.object(forKey: "light2") as? Double ?? Camera.defaultLight {
+        didSet { UserDefaults.standard.set(light, forKey: "light2") }
     }
     @Published var date = UserDefaults.standard.string(forKey: "date") ?? "today" {
         didSet { UserDefaults.standard.set(date, forKey: "date") }
@@ -380,7 +407,7 @@ final class Camera: NSObject, ObservableObject, AVCaptureVideoDataOutputSampleBu
               var image = CIImage(data: data, options: [.applyOrientationProperty: true]) else {
             return show("Couldn't take the photo")
         }
-        let scale = min(1, 2400 / max(image.extent.width, image.extent.height))
+        let scale = min(1, 3000 / max(image.extent.width, image.extent.height))
         image = image.transformed(by: CGAffineTransform(scaleX: scale, y: scale))
         image = shot.look.apply(image, grain: shot.grain, light: shot.light)
         if shot.look != .bw && Int.random(in: 0..<3) == 0 { image = burn(makeLeak(image.extent), onto: image) }

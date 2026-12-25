@@ -11,19 +11,19 @@ enum Look: String, CaseIterable, Identifiable {
         let box = input.extent
         var image = input.applyingFilter("CIExposureAdjust", parameters: ["inputEV": light])
         switch self {
-        case .huji: image = tint(colour(image, 1.08, 1.04), 0.98, 1, 1.05)
+        case .huji: image = tint(colour(image, 1.14, 1.12), 1.01, 0.95, 1.04)
         case .kod: image = tint(colour(image, 1.02, 1.03), 1.05, 1.01, 0.95)
         case .bw: image = colour(image.applyingFilter("CIPhotoEffectNoir"), 0, 1.08)
         case .cool: image = tint(colour(image, 1.1, 1.1), 0.9, 1, 1.14)
         case .faded: image = image.applyingFilter("CIPhotoEffectFade")
         }
-        image = image.applyingFilter("CIHighlightShadowAdjust", parameters: ["inputShadowAmount": 0.3])
+        image = image.applyingFilter("CIHighlightShadowAdjust", parameters: ["inputShadowAmount": 0.05])
             .cropped(to: box)
             .applyingFilter("CIBloom", parameters: ["inputRadius": box.width / 200, "inputIntensity": 0.12])
             .cropped(to: box)
-            .applyingFilter("CISharpenLuminance", parameters: ["inputSharpness": 0.6])
+            .applyingFilter("CISharpenLuminance", parameters: ["inputSharpness": 0.2])
         if self != .bw { image = fringe(image) }
-        image = image.applyingFilter("CIVignette", parameters: ["inputIntensity": 0.45, "inputRadius": 1.6]).cropped(to: box)
+        image = image.applyingFilter("CIVignette", parameters: ["inputIntensity": 0.75, "inputRadius": 1.7]).cropped(to: box)
         return grain > 0 ? addGrain(image, grain) : image
     }
 
@@ -102,7 +102,7 @@ func dateStamp(_ size: CGSize, _ choice: String) -> CIImage? {
     dates.locale = Locale(identifier: "en_US_POSIX")
     dates.dateFormat = choice == "98" ? "MM dd ''98" : "MM dd ''yy"
     let text = dates.string(from: Date())
-    let w = size.width / 52, h = w * 1.8, gap = w * 0.55
+    let w = size.width / 60, h = w * 1.8, gap = w * 0.55
     // which of the seven LCD bars each digit lights: top, top right, bottom right, bottom, bottom left, top left, middle
     let digits: [Character: String] = ["0": "abcdef", "1": "bc", "2": "abged", "3": "abgcd", "4": "fgbc",
                                        "5": "afgcd", "6": "afgedc", "7": "abc", "8": "abcdefg", "9": "abfgcd"]
@@ -193,7 +193,7 @@ final class Recorder {
 }
 
 final class Camera: NSObject, ObservableObject, AVCaptureVideoDataOutputSampleBufferDelegate, AVCaptureAudioDataOutputSampleBufferDelegate, AVCapturePhotoCaptureDelegate, @unchecked Sendable {
-    static let defaultLight = 0.4
+    static let defaultLight = 0.15
     static let defaultGrain = 0.25
     @Published var frame: UIImage?
     @Published var look = Look.huji

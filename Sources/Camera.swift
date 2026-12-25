@@ -11,21 +11,57 @@ enum Look: String, CaseIterable, Identifiable {
         let box = input.extent
         var image = input.applyingFilter("CIExposureAdjust", parameters: ["inputEV": light])
         switch self {
-        case .huji: image = tint(colour(image, 1.14, 1.12), 1.01, 0.95, 1.04)
-        case .kod: image = tint(colour(image, 1.02, 1.03), 1.05, 1.01, 0.95)
-        case .bw: image = colour(image.applyingFilter("CIPhotoEffectNoir"), 0, 1.08)
-        case .cool: image = tint(colour(image, 1.1, 1.1), 0.9, 1, 1.14)
+        case .huji: image = image.applyingFilter("CIColorCubeWithColorSpace", parameters: [
+            "inputCubeDimension": 32, "inputCubeData": Look.classicCube,
+            "inputColorSpace": CGColorSpace(name: CGColorSpace.sRGB)!])
+        case .kod: image = tint(colour(image, 1.02, 1), 1.05, 1.01, 0.95)
+        case .bw: image = colour(image.applyingFilter("CIPhotoEffectNoir"), 0, 1)
+        case .cool: image = tint(colour(image, 1.1, 1), 0.9, 1, 1.14)
         case .faded: image = image.applyingFilter("CIPhotoEffectFade")
         }
-        image = image.applyingFilter("CIHighlightShadowAdjust", parameters: ["inputShadowAmount": 0.05])
+        image = image.applyingFilter("CIHighlightShadowAdjust", parameters: ["inputShadowAmount": 0.15])
             .cropped(to: box)
             .applyingFilter("CIBloom", parameters: ["inputRadius": box.width / 200, "inputIntensity": 0.12])
             .cropped(to: box)
             .applyingFilter("CISharpenLuminance", parameters: ["inputSharpness": 0.2])
         if self != .bw { image = fringe(image) }
-        image = image.applyingFilter("CIVignette", parameters: ["inputIntensity": 0.75, "inputRadius": 1.7]).cropped(to: box)
+        image = image.applyingFilter("CIVignette", parameters: ["inputIntensity": 0.25, "inputRadius": 1.7]).cropped(to: box)
         return grain > 0 ? addGrain(image, grain) : image
     }
+
+    /// Classic colour table, fitted in sRGB to side-by-side Huji shots
+    private static let classicCube: Data = {
+        let input: [Float] = [0, 40, 64, 90, 110, 150, 200, 255]
+        let curves: [[Float]] = [[0, 22, 55, 97, 122, 172, 210, 248],
+                                 [0, 17, 45, 78, 101, 148, 188, 244],
+                                 [2, 11, 42, 108, 152, 178, 208, 248]]
+        func curve(_ v: Float, _ channel: Int) -> Float {
+            let i = max(1, input.firstIndex(where: { $0 >= v }) ?? 7)
+            let t = (v - input[i - 1]) / (input[i] - input[i - 1])
+            return curves[channel][i - 1] + t * (curves[channel][i] - curves[channel][i - 1])
+        }
+        var cube: [Float] = []
+        cube.reserveCapacity(32 * 32 * 32 * 4)
+        for blue in 0..<32 {
+            for green in 0..<32 {
+                for red in 0..<32 {
+                    let rgb: [Float] = [Float(red), Float(green), Float(blue)].map { $0 * 255 / 31 }
+                    let grey: Float = 0.2126 * rgb[0] + 0.7152 * rgb[1] + 0.0722 * rgb[2]
+                    var out: [Float] = [0, 0, 0]
+                    for c in 0..<3 {
+                        let boosted: Float = grey + (rgb[c] - grey) * 1.1
+                        out[c] = curve(min(255, max(0, boosted)), c)
+                    }
+                    // deepen strong blues
+                    let excess: Float = max(0, min(1, (out[2] - max(out[0], out[1])) / max(out[2], 1)))
+                    out[0] *= 1 - 0.8 * excess
+                    out[1] *= 1 - 0.5 * excess
+                    cube += [out[0] / 255, out[1] / 255, out[2] / 255, 1]
+                }
+            }
+        }
+        return cube.withUnsafeBufferPointer { Data(buffer: $0) }
+    }()
 
     private func colour(_ image: CIImage, _ saturation: Double, _ contrast: Double) -> CIImage {
         image.applyingFilter("CIColorControls", parameters: ["inputSaturation": saturation, "inputContrast": contrast])
@@ -193,7 +229,7 @@ final class Recorder {
 }
 
 final class Camera: NSObject, ObservableObject, AVCaptureVideoDataOutputSampleBufferDelegate, AVCaptureAudioDataOutputSampleBufferDelegate, AVCapturePhotoCaptureDelegate, @unchecked Sendable {
-    static let defaultLight = 0.15
+    static let defaultLight = 0.2
     static let defaultGrain = 0.25
     @Published var frame: UIImage?
     @Published var look = Look.huji
@@ -207,8 +243,8 @@ final class Camera: NSObject, ObservableObject, AVCaptureVideoDataOutputSampleBu
     @Published var grain = UserDefaults.standard.object(forKey: "grain") as? Double ?? Camera.defaultGrain {
         didSet { UserDefaults.standard.set(grain, forKey: "grain") }
     }
-    @Published var light = UserDefaults.standard.object(forKey: "light2") as? Double ?? Camera.defaultLight {
-        didSet { UserDefaults.standard.set(light, forKey: "light2") }
+    @Published var light = UserDefaults.standard.object(forKey: "light3") as? Double ?? Camera.defaultLight {
+        didSet { UserDefaults.standard.set(light, forKey: "light3") }
     }
     @Published var date = UserDefaults.standard.string(forKey: "date") ?? "today" {
         didSet { UserDefaults.standard.set(date, forKey: "date") }

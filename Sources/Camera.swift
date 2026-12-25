@@ -19,22 +19,22 @@ enum Look: String, CaseIterable, Identifiable {
         case .cool: image = tint(colour(image, 1.1, 1), 0.9, 1, 1.14)
         case .faded: image = image.applyingFilter("CIPhotoEffectFade")
         }
-        image = image.applyingFilter("CIHighlightShadowAdjust", parameters: ["inputShadowAmount": 0.15])
+        // hard, crunchy detail like a cheap compact
+        image = image.clampedToExtent()
+            .applyingFilter("CIUnsharpMask", parameters: ["inputRadius": box.width / 600, "inputIntensity": 0.9])
             .cropped(to: box)
-            .applyingFilter("CIBloom", parameters: ["inputRadius": box.width / 200, "inputIntensity": 0.12])
-            .cropped(to: box)
-            .applyingFilter("CISharpenLuminance", parameters: ["inputSharpness": 0.2])
+        image = smear(image)
         if self != .bw { image = fringe(image) }
-        image = image.applyingFilter("CIVignette", parameters: ["inputIntensity": 0.25, "inputRadius": 1.7]).cropped(to: box)
+        image = image.applyingFilter("CIVignette", parameters: ["inputIntensity": 0.4, "inputRadius": 1.7]).cropped(to: box)
         return grain > 0 ? addGrain(image, grain) : image
     }
 
     /// Classic colour table, fitted in sRGB to side-by-side Huji shots
     private static let classicCube: Data = {
         let input: [Float] = [0, 40, 64, 90, 110, 150, 200, 255]
-        let curves: [[Float]] = [[0, 22, 55, 97, 122, 172, 210, 248],
-                                 [0, 17, 45, 78, 101, 148, 188, 244],
-                                 [2, 11, 42, 108, 152, 178, 208, 248]]
+        let curves: [[Float]] = [[2, 28, 36, 56, 96, 150, 196, 248],
+                                 [2, 25, 35, 59, 92, 135, 181, 245],
+                                 [0, 19, 38, 71, 116, 171, 210, 249]]
         func curve(_ v: Float, _ channel: Int) -> Float {
             let i = max(1, input.firstIndex(where: { $0 >= v }) ?? 7)
             let t = (v - input[i - 1]) / (input[i] - input[i - 1])
@@ -56,7 +56,12 @@ enum Look: String, CaseIterable, Identifiable {
                     let excess: Float = max(0, min(1, (out[2] - max(out[0], out[1])) / max(out[2], 1)))
                     out[0] *= 1 - 0.8 * excess
                     out[1] *= 1 - 0.5 * excess
-                    cube += [out[0] / 255, out[1] / 255, out[2] / 255, 1]
+                    // cross-colour mix, faded out near black
+                    let lift: Float = min(1, grey / 60)
+                    let r: Float = 0.943 * out[0] - 0.054 * out[1] + 0.093 * out[2] + 5.4 * lift
+                    let g: Float = -0.05 * out[0] + 0.874 * out[1] + 0.084 * out[2] + 10.5 * lift
+                    let b: Float = -0.077 * out[0] - 0.032 * out[1] + 1.088 * out[2] + 3.8 * lift
+                    cube += [min(1, max(0, r / 255)), min(1, max(0, g / 255)), min(1, max(0, b / 255)), 1]
                 }
             }
         }
@@ -74,16 +79,33 @@ enum Look: String, CaseIterable, Identifiable {
             "inputBVector": CIVector(x: 0, y: 0, z: b, w: 0)])
     }
 
+    /// Sharp in the middle, streaked towards the edges
+    private func smear(_ image: CIImage) -> CIImage {
+        let box = image.extent
+        let centre = CIVector(x: box.midX, y: box.midY)
+        let streaked = image.clampedToExtent()
+            .applyingFilter("CIZoomBlur", parameters: ["inputCenter": centre, "inputAmount": box.width / 180])
+            .cropped(to: box)
+        guard let mask = CIFilter(name: "CIRadialGradient", parameters: [
+            "inputCenter": centre, "inputRadius0": box.width * 0.42, "inputRadius1": box.width * 0.85,
+            "inputColor0": CIColor.black, "inputColor1": CIColor.white])?.outputImage else { return image }
+        return streaked.applyingFilter("CIBlendWithMask", parameters: [
+            "inputBackgroundImage": image, "inputMaskImage": mask.cropped(to: box)]).cropped(to: box)
+    }
+
     /// The red and blue edges a cheap lens leaves
     private func fringe(_ image: CIImage) -> CIImage {
         let box = image.extent
         func channel(_ r: CGFloat, _ g: CGFloat, _ b: CGFloat, _ scale: CGFloat) -> CIImage {
             let grow = CGAffineTransform(translationX: box.midX, y: box.midY)
                 .scaledBy(x: scale, y: scale).translatedBy(x: -box.midX, y: -box.midY)
-            return tint(image.clampedToExtent().transformed(by: grow), r, g, b).cropped(to: box)
+            // a slight sideways slip as well, so edges split even near the middle
+            let slip = (scale - 1) * box.width / 8
+            return tint(image.clampedToExtent().transformed(by: grow.concatenating(CGAffineTransform(translationX: slip, y: 0))), r, g, b)
+                .cropped(to: box)
         }
-        return channel(1, 0, 0, 1.0035)
-            .applyingFilter("CIMaximumCompositing", parameters: ["inputBackgroundImage": channel(0, 1, 0, 1.0018)])
+        return channel(1, 0, 0, 1.011)
+            .applyingFilter("CIMaximumCompositing", parameters: ["inputBackgroundImage": channel(0, 1, 0, 1.0055)])
             .applyingFilter("CIMaximumCompositing", parameters: ["inputBackgroundImage": channel(0, 0, 1, 1)])
     }
 
@@ -233,7 +255,7 @@ final class Camera: NSObject, ObservableObject, AVCaptureVideoDataOutputSampleBu
     static let defaultGrain = 0.25
     @Published var frame: UIImage?
     @Published var look = Look.huji
-    @Published var flash = true
+    @Published var flash = false
     @Published var developing = false
     @Published var recording = false
     @Published var videoMode = false
